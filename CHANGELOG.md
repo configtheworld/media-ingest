@@ -7,7 +7,12 @@ All notable changes to this project are documented here. The project follows
 
 ### Added
 - `UPLOAD_ROOTS`: extra directories reachable from the Quick upload
-  folder browser, each with its own staging and trash so publishing stays an atomic rename.
+  folder browser, each with its own staging and trash so publishing stays an
+  atomic rename.
+- Quick upload targets (`DATA_DIR/quick-targets.yaml`): when configured,
+  Quick upload shows a dropdown of named targets instead of free browsing,
+  rejects anything not configured server-side and never shows destination
+  paths back to the client.
 
 ### Changed
 - Tests, fixtures, documentation and screenshots use fictional titles and ids instead of real movies

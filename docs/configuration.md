@@ -55,6 +55,40 @@ Rules and behavior:
 - Browsing, conflicts, undo and the janitor treat roots exactly like
   `MEDIA_ROOT`; paths in the history simply start with the root's name.
 
+### Quick upload targets (`DATA_DIR/quick-targets.yaml`, lockdown mode)
+
+By default Quick upload lets every user browse all folders under
+`MEDIA_ROOT` and target any of them. When `quick-targets.yaml` exists in the
+data directory, the app switches to **target mode**, which hides the library
+structure from users:
+
+```yaml
+targets:
+  - name: Private        # shown in the UI dropdown
+    path: private        # relative to MEDIA_ROOT, or an UPLOAD_ROOT name
+  - name: Home Videos
+    path: movies/home videos
+```
+
+Behavior in target mode:
+
+- The UI shows a dropdown of display **names** only — no folder browser,
+  no paths.
+- The server accepts only configured targets: a quick plan or batch naming
+  anything else (including real paths) is rejected. UI hiding is not the
+  security boundary.
+- `/api/browse` answers with an error; `GET /api/quick-targets` serves only
+  the names.
+- Plan titles, batch views, history entries and undo references show the
+  target name instead of the destination path.
+- The new-sub-folder input and dropped folder structure still work, but
+  everything stays contained inside the chosen target.
+- A missing or invalid file (no targets, duplicate names, `..`, dot
+  directories) makes every quick request fail loudly; the app never falls
+  back to free browsing on a broken configuration.
+
+Remove the file to return to the default free-browsing behavior.
+
 ## Ownership and permissions
 
 | Variable | Default | Description |

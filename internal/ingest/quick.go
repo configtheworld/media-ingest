@@ -56,8 +56,14 @@ func (s *Service) browsable(rel string) error {
 	return nil
 }
 
-// Browse lists sub-folders (no files) of rel.
+// Browse lists sub-folders (no files) of rel. In lockdown mode free browsing
+// is disabled; the client picks from the configured targets instead.
 func (s *Service) Browse(rel string) (*BrowseView, error) {
+	if _, locked, err := s.LoadQuickTargets(); err != nil {
+		return nil, err
+	} else if locked {
+		return nil, invalid("browsing_disabled", "")
+	}
 	if err := s.browsable(rel); err != nil {
 		return nil, err
 	}
@@ -116,8 +122,21 @@ type QuickItem struct {
 	Policy string `json:"policy"`
 }
 
-// PlanQuick validates a quick upload and computes destinations.
+// PlanQuick validates a quick upload and computes destinations. In lockdown
+// mode req.Folder is the display name of a configured target; the server
+// maps it to the real path and rejects anything else.
 func (s *Service) PlanQuick(ctx context.Context, req *QuickRequest) (*Plan, error) {
+	qt, locked, err := s.LoadQuickTargets()
+	if err != nil {
+		return nil, err
+	}
+	if locked {
+		real, ok := qt.ByName[req.Folder]
+		if !ok {
+			return nil, invalid("unknown_target", "")
+		}
+		req.Folder = real
+	}
 	if req.Folder == "" {
 		return nil, invalid("folder_required", "")
 	}

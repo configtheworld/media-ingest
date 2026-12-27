@@ -22,20 +22,49 @@ function destination() {
 
 // ---------- folder ----------
 
-export function renderQuickFolder() {
+export async function renderQuickFolder() {
   const q = S.quick || (S.quick = { folder: '', newFolder: '', keepStructure: true });
+  const newFolder = h('input', {
+    id: 'newfolder', value: q.newFolder, maxlength: 200, autocomplete: 'off',
+    oninput: (e) => { q.newFolder = e.target.value; update(); },
+  });
+  let update = () => {};
+  // Lockdown mode: a dropdown of configured target names, no browsing.
+  async function renderLocked() {
+    const res = await get('/api/quick-targets');
+    if (!res.locked) return false;
+    const select = h('select', { id: 'target', onchange: (e) => { q.folder = e.target.value; update(); } },
+      h('option', { value: '' }, t('quick.chooseTarget')),
+      (res.targets || []).map((n) => h('option', { value: n, selected: q.folder === n }, n)));
+    const updateLocked = () => {
+      S.selected.title = destination();
+      const nextBtn = document.getElementById('nextBtn');
+      if (nextBtn) nextBtn.disabled = !q.folder;
+      persist();
+    };
+    update = updateLocked;
+    view(t('quick.title'), h('p', { class: 'hint' }, t('quick.hint')),
+      field(t('quick.target'), select),
+      field(t('quick.newFolder'), newFolder),
+      h('p', { class: 'dest' }, t('quick.destination'), ' ', h('code', null, destination() || '—')),
+      navRow(h('button', { type: 'button', onclick: () => go('search') }, t('nav.back')),
+        h('button', { type: 'button', id: 'nextBtn', class: 'primary', disabled: !q.folder, onclick: () => go('files') }, t('nav.next'))));
+    update();
+    return true;
+  }
+
   const crumbs = h('nav', { class: 'crumbs', 'aria-label': t('quick.location') });
   const list = h('ul', { class: 'dirlist' });
   const dest = h('p', { class: 'dest' });
   const next = h('button', { type: 'button', class: 'primary', onclick: () => go('files') }, t('nav.next'));
   const status = h('div', { 'aria-live': 'polite' });
 
-  function update() {
+  update = () => {
     S.selected.title = destination();
     next.disabled = !q.folder;
     clear(dest, t('quick.destination'), ' ', h('code', null, destination() || '—'));
     persist();
-  }
+  };
 
   async function open(path) {
     try {
@@ -53,10 +82,7 @@ export function renderQuickFolder() {
     } catch (err) { clear(status, errorBox(err)); }
   }
 
-  const newFolder = h('input', {
-    id: 'newfolder', value: q.newFolder, maxlength: 200, autocomplete: 'off',
-    oninput: (e) => { q.newFolder = e.target.value; update(); },
-  });
+  if (await renderLocked()) return;
   view(t('quick.title'), h('p', { class: 'hint' }, t('quick.hint')), crumbs, list, status,
     field(t('quick.newFolder'), newFolder), dest,
     navRow(h('button', { type: 'button', onclick: () => go('search') }, t('nav.back')), next));

@@ -188,11 +188,20 @@ func (s *Service) History(ctx context.Context, user string, limit, offset int) (
 	if err != nil {
 		return nil, err
 	}
+	var qt *QuickTargets
+	if t, locked, err := s.LoadQuickTargets(); err == nil && locked { // hide configured target paths
+		qt = t
+	}
 	out := make([]HistoryEntry, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, HistoryEntry{ID: r.ID, Kind: r.Kind, Title: r.Title, Year: r.Year, LibraryDir: r.LibraryDir, Folder: r.Folder,
+		e := HistoryEntry{ID: r.ID, Kind: r.Kind, Title: r.Title, Year: r.Year, LibraryDir: r.LibraryDir, Folder: r.Folder,
 			Status: r.Status, Hook: r.Hook, CreatedAt: r.CreatedAt, Items: r.Items, Published: r.Published, Skipped: r.Skipped,
-			Failed: r.Failed, Undone: r.Undone, Bytes: r.PublishedBytes, CanUndo: r.Published > 0 && r.Status != store.BatchUndone})
+			Failed: r.Failed, Undone: r.Undone, Bytes: r.PublishedBytes, CanUndo: r.Published > 0 && r.Status != store.BatchUndone}
+		if qt != nil && r.Kind == "quick" {
+			e.Title = qt.Display(e.Title)
+			e.LibraryDir = qt.Display(e.LibraryDir)
+		}
+		out = append(out, e)
 	}
 	return out, nil
 }

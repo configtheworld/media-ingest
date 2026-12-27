@@ -285,5 +285,7 @@
   "settings.jellyfinOn": "Jellyfin is notified after each batch (JELLYFIN_URL is set).",
   "settings.jellyfinOff": "Jellyfin notification is off (set JELLYFIN_URL and JELLYFIN_API_KEY to enable).",
   "settings.trashDays": "Trash is emptied after {n} days (TRASH_RETENTION_DAYS).",
-  "settings.trashForever": "Trash is kept forever (TRASH_RETENTION_DAYS=0)."
+  "settings.trashForever": "Trash is kept forever (TRASH_RETENTION_DAYS=0).",
+  "quick.target": "Destination",
+  "quick.chooseTarget": "Choose destination…"
 }

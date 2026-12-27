@@ -285,5 +285,7 @@
   "settings.jellyfinOn": "Jellyfin wird nach jedem Vorgang benachrichtigt (JELLYFIN_URL ist gesetzt).",
   "settings.jellyfinOff": "Die Jellyfin-Benachrichtigung ist aus (zum Aktivieren JELLYFIN_URL und JELLYFIN_API_KEY setzen).",
   "settings.trashDays": "Der Papierkorb wird nach {n} Tagen geleert (TRASH_RETENTION_DAYS).",
-  "settings.trashForever": "Der Papierkorb wird nie geleert (TRASH_RETENTION_DAYS=0)."
+  "settings.trashForever": "Der Papierkorb wird nie geleert (TRASH_RETENTION_DAYS=0).",
+  "quick.target": "Ziel",
+  "quick.chooseTarget": "Ziel wählen…"
 }
