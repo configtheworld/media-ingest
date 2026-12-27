@@ -81,3 +81,36 @@ func TestJellyfinPathPrefix(t *testing.T) {
 		t.Error("relative prefix accepted")
 	}
 }
+
+func TestUploadRoots(t *testing.T) {
+	base := func(extra map[string]string) map[string]string {
+		env := map[string]string{"TRUSTED_PROXIES": "10.0.0.1"}
+		for k, v := range extra {
+			env[k] = v
+		}
+		return env
+	}
+	c, err := load(envFrom(base(map[string]string{"UPLOAD_ROOTS": "/archive, /media2/recordings"})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.UploadRoots) != 2 || c.UploadRoots[0].Name != "archive" || c.UploadRoots[0].Path != "/archive" ||
+		c.UploadRoots[1].Name != "recordings" || c.UploadRoots[1].Path != "/media2/recordings" {
+		t.Fatalf("%+v", c.UploadRoots)
+	}
+	if c, err := load(envFrom(base(nil))); err != nil || len(c.UploadRoots) != 0 {
+		t.Error("unset UPLOAD_ROOTS must be allowed")
+	}
+	for name, env := range map[string]string{
+		"relative":       "archive",
+		"dot name":       "/.hidden",
+		"root overlap":   "/media/more",
+		"same as media":  "/media",
+		"inside root":    "/a,/a/b",
+		"same twice":     "/a,/a",
+	} {
+		if _, err := load(envFrom(base(map[string]string{"UPLOAD_ROOTS": env}))); err == nil {
+			t.Errorf("%s: expected error", name)
+		}
+	}
+}

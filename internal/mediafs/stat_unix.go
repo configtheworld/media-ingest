@@ -16,8 +16,13 @@ func (f *FS) FreeBytes(rel string) int64 {
 	if CheckRel(rel) != nil {
 		return -1
 	}
+	r, rel := f.resolve(rel)
+	rootPath := f.rootPath
+	if e, ok := f.extraOf(r); ok {
+		rootPath = e.path
+	}
 	var st unix.Statfs_t
-	if err := unix.Statfs(filepath.Join(f.rootPath, filepath.FromSlash(rel)), &st); err != nil {
+	if err := unix.Statfs(filepath.Join(rootPath, filepath.FromSlash(dotIfEmpty(rel))), &st); err != nil {
 		return -1
 	}
 	return int64(st.Bavail) * int64(st.Bsize) //nolint:gosec // overflows only beyond 8 EiB free
@@ -37,7 +42,8 @@ func (f *FS) SameDevice(a, b string) (bool, error) {
 }
 
 func (f *FS) dev(rel string) (uint64, error) {
-	fi, err := f.root.Stat(rel)
+	r, rel := f.resolve(rel)
+	fi, err := r.Stat(dotIfEmpty(rel))
 	if err != nil {
 		return 0, err
 	}
@@ -45,4 +51,14 @@ func (f *FS) dev(rel string) (uint64, error) {
 		return uint64(st.Dev), nil //nolint:unconvert,gosec // int32 on darwin; only compared for equality
 	}
 	return 0, os.ErrInvalid
+}
+
+// extraOf returns the extra root behind r, if any.
+func (f *FS) extraOf(r *os.Root) (*extraRoot, bool) {
+	for _, e := range f.extras {
+		if e.r == r {
+			return e, true
+		}
+	}
+	return nil, false
 }

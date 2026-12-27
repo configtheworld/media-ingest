@@ -79,7 +79,7 @@ func (s *Service) createBatch(ctx context.Context, user, language string, plan *
 	if len(missing) > 0 {
 		return nil, &ValidationError{Code: "conflict_policy_required", Params: map[string]any{"keys": missing}}
 	}
-	if _, err := s.fs.EnsureDir(s.cfg.StagingDir, false); err != nil {
+	if _, err := s.fs.EnsureDir(path.Join(s.rootOf(plan.LibraryDir), s.cfg.StagingDir), false); err != nil {
 		return nil, err
 	}
 	s.refreshBatchStatus(b)
@@ -133,7 +133,7 @@ func (s *Service) view(b *store.Batch) *BatchView {
 		case store.ItemUploading, store.ItemConflict:
 			if it.UploadID != "" {
 				iv.UploadURL = UploadPath + it.UploadID
-				if fi, err := s.fs.Lstat(s.stagingPath(it.UploadID)); err == nil {
+				if fi, err := s.fs.Lstat(s.stagingPath(it.Target, it.UploadID)); err == nil {
 					iv.Offset = fi.Size()
 				}
 			}
@@ -168,17 +168,22 @@ func (s *Service) ownedBatch(ctx context.Context, user, id string) (*store.Batch
 	return b, nil
 }
 
-func (s *Service) stagingPath(uploadID string) string {
-	return path.Join(s.cfg.StagingDir, uploadID+".part")
+// stagingPath is where an upload for target is staged. Targets in an extra
+// upload root stage inside that root, so publishing stays an atomic rename
+// on one file system.
+func (s *Service) stagingPath(target, uploadID string) string {
+	return path.Join(s.rootOf(target), s.cfg.StagingDir, uploadID+".part")
 }
 
+// trashPath is where a file of batch at target goes when replaced or undone.
+// Like staging, trash lives inside the target's root.
 func (s *Service) trashPath(b *store.Batch, target string) string {
-	return path.Join(s.cfg.TrashDir, time.Now().UTC().Format("20060102-150405")+"-"+b.ID[:8], target)
+	return path.Join(s.rootOf(target), s.cfg.TrashDir, time.Now().UTC().Format("20060102-150405")+"-"+b.ID[:8], target)
 }
 
 // publish moves a completed upload into the library and records the result.
 func (s *Service) publish(ctx context.Context, b *store.Batch, it *store.Item) error {
-	staged := s.stagingPath(it.UploadID)
+	staged := s.stagingPath(it.Target, it.UploadID)
 	alt := func(n int) string { return it.AltPrefix + strconv.Itoa(n) + it.AltSuffix }
 	pol := mediafs.PolicyNone
 	switch it.Policy {
@@ -293,7 +298,7 @@ func (s *Service) Resolve(ctx context.Context, user, batchID, itemID, policy str
 	}
 	it.Policy = policy
 	if policy == PolicySkip {
-		s.dropStaged(ctx, it.UploadID)
+		s.dropStaged(ctx, it.Target, it.UploadID)
 		it.Status, it.Error = store.ItemSkipped, ""
 		if err := s.store.UpdateItem(ctx, it); err != nil {
 			return nil, err
@@ -317,7 +322,7 @@ func (s *Service) Cancel(ctx context.Context, user, batchID string) (*BatchView,
 			continue
 		}
 		if it.UploadID != "" {
-			s.dropStaged(ctx, it.UploadID)
+			s.dropStaged(ctx, it.Target, it.UploadID)
 		}
 		it.Status, it.UploadID = store.ItemCancelled, ""
 		if err := s.store.UpdateItem(ctx, it); err != nil {
@@ -332,14 +337,23 @@ func (s *Service) Cancel(ctx context.Context, user, batchID string) (*BatchView,
 }
 
 // dropStaged removes a staged upload (our own temporary data, never library files).
-func (s *Service) dropStaged(ctx context.Context, uploadID string) {
+func (s *Service) dropStaged(ctx context.Context, target, uploadID string) {
 	if uploadID == "" {
 		return
 	}
-	if err := s.fs.Remove(s.stagingPath(uploadID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := s.fs.Remove(s.stagingPath(target, uploadID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		s.log.Warn("could not remove staged file", "upload", uploadID, "err", err)
 	}
 	_ = s.store.DeleteUpload(ctx, uploadID)
+}
+
+// targetOf returns the planned destination of an upload's item, or "" when
+// unknown (staging then falls back to MEDIA_ROOT).
+func (s *Service) targetOf(ctx context.Context, u *store.Upload) string {
+	if it, err := s.store.GetItem(ctx, u.ItemID); err == nil {
+		return it.Target
+	}
+	return ""
 }
 
 var stagedNameRe = regexp.MustCompile(`^([0-9a-f]{32})\.part$`)
@@ -352,14 +366,24 @@ func (s *Service) Janitor(ctx context.Context) {
 		return
 	}
 	for _, u := range stale {
-		s.dropStaged(ctx, u.ID)
+		s.dropStaged(ctx, s.targetOf(ctx, u), u.ID)
 		if it, err := s.store.GetItem(ctx, u.ItemID); err == nil && it.UploadID == u.ID && it.Status == store.ItemUploading {
 			it.Status, it.UploadID, it.Error = store.ItemFailed, "", "upload_expired"
 			_ = s.store.UpdateItem(ctx, it)
 		}
 		s.log.Info("expired stale upload", "upload", u.ID)
 	}
-	entries, err := s.fs.ReadDir(s.cfg.StagingDir)
+	for _, root := range s.roots() {
+		s.janitorStaging(root)
+	}
+	s.purgeTrash()
+	_ = s.store.PurgeSessions(ctx)
+}
+
+// janitorStaging removes orphaned staging files of one root.
+func (s *Service) janitorStaging(root string) {
+	dir := path.Join(root, s.cfg.StagingDir)
+	entries, err := s.fs.ReadDir(dir)
 	if err != nil {
 		return
 	}
@@ -372,11 +396,9 @@ func (s *Service) Janitor(ctx context.Context) {
 		if err != nil || time.Since(info.ModTime()) < time.Hour {
 			continue
 		}
-		if ok, err := s.store.UploadExists(ctx, m[1]); err == nil && !ok {
-			_ = s.fs.Remove(path.Join(s.cfg.StagingDir, e.Name()))
+		if ok, err := s.store.UploadExists(context.Background(), m[1]); err == nil && !ok {
+			_ = s.fs.Remove(path.Join(dir, e.Name()))
 			s.log.Info("removed orphaned staging file", "file", e.Name())
 		}
 	}
-	s.purgeTrash()
-	_ = s.store.PurgeSessions(ctx)
 }

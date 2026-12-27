@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"os"
 	"path"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -36,31 +37,111 @@ type Perms struct {
 	DirMode  os.FileMode
 }
 
-// FS is the media tree rooted at MEDIA_ROOT.
+// FS is the media tree rooted at MEDIA_ROOT, plus optional extra upload
+// roots opened at UPLOAD_ROOTS paths. Paths passed to this package are
+// slash-separated and relative to MEDIA_ROOT; a path whose first segment is
+// an extra root's name is handled inside that root (e.g. "archive/Show/a.mkv"
+// for a root named "archive"). Staging and trash for such paths must also live
+// in the same root, so every operation stays confined to one os.Root.
 type FS struct {
 	root     *os.Root
 	rootPath string
+	extras   map[string]*extraRoot
+	extraNames []string
 	perms    Perms
 	log      *slog.Logger
 	noLinks  atomic.Bool // set once hard links turned out unsupported
 }
 
-// Open opens the media root. It must already exist.
-func Open(rootPath string, perms Perms, log *slog.Logger) (*FS, error) {
+type extraRoot struct {
+	r    *os.Root
+	path string
+}
+
+// Root names an additional upload root. It must not collide with an entry of
+// MEDIA_ROOT; Open rejects that at startup.
+type Root struct{ Name, Path string }
+
+// Open opens the media root (which must already exist) and any extra upload
+// roots (which must also already exist).
+func Open(rootPath string, extras []Root, perms Perms, log *slog.Logger) (*FS, error) {
 	r, err := os.OpenRoot(rootPath)
 	if err != nil {
 		return nil, fmt.Errorf("open MEDIA_ROOT: %w", err)
 	}
-	return &FS{root: r, rootPath: rootPath, perms: perms, log: log}, nil
+	f := &FS{root: r, rootPath: rootPath, perms: perms, log: log}
+	for _, x := range extras {
+		if _, err := r.Lstat(x.Name); err == nil {
+			return nil, fmt.Errorf("upload root name %q already exists in MEDIA_ROOT", x.Name)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		er, err := os.OpenRoot(x.Path)
+		if err != nil {
+			return nil, fmt.Errorf("open upload root %s: %w", x.Name, err)
+		}
+		if f.extras == nil {
+			f.extras = map[string]*extraRoot{}
+		}
+		f.extras[x.Name] = &extraRoot{r: er, path: x.Path}
+		f.extraNames = append(f.extraNames, x.Name)
+	}
+	sort.Strings(f.extraNames)
+	return f, nil
 }
 
-// Close releases the root.
-func (f *FS) Close() error { return f.root.Close() }
+// RootNames returns the sorted names of the extra upload roots.
+func (f *FS) RootNames() []string { return append([]string(nil), f.extraNames...) }
 
-// Healthy checks that the media root is still accessible.
-func (f *FS) Healthy() error {
-	_, err := f.root.Stat(".")
+// resolve maps rel to the os.Root handling it and the path inside that root.
+func (f *FS) resolve(rel string) (*os.Root, string) {
+	if len(f.extras) > 0 && rel != "" {
+		name, rest, _ := strings.Cut(rel, "/")
+		if e, hit := f.extras[name]; hit {
+			return e.r, rest
+		}
+	}
+	return f.root, rel
+}
+
+// resolve2 resolves two paths that must live in the same root.
+func (f *FS) resolve2(a, b string) (ra *os.Root, ar string, rb *os.Root, br string, err error) {
+	ra, ar = f.resolve(a)
+	rb, br = f.resolve(b)
+	if ra != rb {
+		return nil, "", nil, "", fmt.Errorf("%w: %s and %s are in different roots", ErrCrossDevice, a, b)
+	}
+	return ra, ar, rb, br, nil
+}
+
+func dotIfEmpty(s string) string {
+	if s == "" {
+		return "."
+	}
+	return s
+}
+
+// Close releases the roots.
+func (f *FS) Close() error {
+	err := f.root.Close()
+	for _, e := range f.extras {
+		_ = e.r.Close()
+	}
 	return err
+}
+
+// Healthy checks that the media root and every upload root are still
+// accessible.
+func (f *FS) Healthy() error {
+	if _, err := f.root.Stat("."); err != nil {
+		return err
+	}
+	for _, e := range f.extras {
+		if _, err := e.r.Stat("."); err != nil {
+			return fmt.Errorf("upload root: %w", err)
+		}
+	}
+	return nil
 }
 
 // RootPath returns the absolute media root.
@@ -86,7 +167,8 @@ func (f *FS) Exists(rel string) (bool, error) {
 	if err := CheckRel(rel); err != nil {
 		return false, err
 	}
-	_, err := f.root.Lstat(rel)
+	r, rel := f.resolve(rel)
+	_, err := r.Lstat(dotIfEmpty(rel))
 	if err == nil {
 		return true, nil
 	}
@@ -101,7 +183,11 @@ func (f *FS) ReadDir(rel string) ([]fs.DirEntry, error) {
 	if err := CheckRel(rel); err != nil {
 		return nil, err
 	}
-	d, err := f.root.Open(rel)
+	if rel == "" {
+		return f.ReadRoot()
+	}
+	r, rel := f.resolve(rel)
+	d, err := r.Open(dotIfEmpty(rel))
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +210,8 @@ func (f *FS) Lstat(rel string) (fs.FileInfo, error) {
 	if err := CheckRel(rel); err != nil {
 		return nil, err
 	}
-	return f.root.Lstat(rel)
+	r, rel := f.resolve(rel)
+	return r.Lstat(dotIfEmpty(rel))
 }
 
 // EnsureDir creates rel and missing parents. Newly created directories get
@@ -134,10 +221,19 @@ func (f *FS) EnsureDir(rel string, applyPerms bool) (warn error, err error) {
 	if err := CheckRel(rel); err != nil {
 		return nil, err
 	}
+	prefix := "" // root prefix of the original path, e.g. "archive/"
+	r, inside := f.resolve(rel)
+	if inside != rel { // routed to an extra root; keep the prefix for sub-calls
+		prefix = strings.TrimSuffix(rel, inside) // "archive/Show" - "Show" = "archive/"
+	}
+	if inside == "" { // an upload root itself; it exists by construction
+		return nil, nil
+	}
+	rel = inside
 	segs := strings.Split(rel, "/")
 	for i := range segs {
 		cur := strings.Join(segs[:i+1], "/")
-		fi, err := f.root.Lstat(cur)
+		fi, err := r.Lstat(cur)
 		if err == nil {
 			if !fi.IsDir() {
 				return warn, fmt.Errorf("%s exists and is not a directory", cur)
@@ -147,11 +243,11 @@ func (f *FS) EnsureDir(rel string, applyPerms bool) (warn error, err error) {
 		if !errors.Is(err, fs.ErrNotExist) {
 			return warn, err
 		}
-		if err := f.root.Mkdir(cur, f.perms.DirMode); err != nil && !errors.Is(err, fs.ErrExist) {
+		if err := r.Mkdir(cur, f.perms.DirMode); err != nil && !errors.Is(err, fs.ErrExist) {
 			return warn, err
 		}
 		if applyPerms {
-			w, err := f.applyPerms(cur, f.perms.DirMode)
+			w, err := f.applyPerms(prefix+cur, f.perms.DirMode)
 			if err != nil {
 				return warn, err
 			}
@@ -167,13 +263,14 @@ func (f *FS) EnsureDir(rel string, applyPerms bool) (warn error, err error) {
 // are returned as a warning because a non-root process can only chown to
 // itself and its own groups.
 func (f *FS) applyPerms(rel string, mode os.FileMode) (warn, err error) {
-	if err := f.root.Chmod(rel, mode); err != nil {
+	r, rel := f.resolve(rel)
+	if err := r.Chmod(dotIfEmpty(rel), mode); err != nil {
 		return nil, fmt.Errorf("chmod %s: %w", rel, err)
 	}
 	if f.perms.UID < 0 && f.perms.GID < 0 {
 		return nil, nil
 	}
-	if err := f.root.Lchown(rel, f.perms.UID, f.perms.GID); err != nil {
+	if err := r.Lchown(dotIfEmpty(rel), f.perms.UID, f.perms.GID); err != nil {
 		return fmt.Errorf("chown %s to %d:%d: %w", rel, f.perms.UID, f.perms.GID, err), nil
 	}
 	return nil, nil
@@ -184,7 +281,8 @@ func (f *FS) CreateExclusive(rel string, mode os.FileMode) (*os.File, error) {
 	if err := CheckRel(rel); err != nil {
 		return nil, err
 	}
-	return f.root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	r, rel := f.resolve(rel)
+	return r.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 }
 
 // OpenWrite opens an existing file for writing.
@@ -192,7 +290,8 @@ func (f *FS) OpenWrite(rel string) (*os.File, error) {
 	if err := CheckRel(rel); err != nil {
 		return nil, err
 	}
-	return f.root.OpenFile(rel, os.O_WRONLY, 0)
+	r, rel := f.resolve(rel)
+	return r.OpenFile(rel, os.O_WRONLY, 0)
 }
 
 // Remove removes a file. Only used for staging data, never for library files.
@@ -200,7 +299,8 @@ func (f *FS) Remove(rel string) error {
 	if err := CheckRel(rel); err != nil {
 		return err
 	}
-	return f.root.Remove(rel)
+	r, rel := f.resolve(rel)
+	return r.Remove(rel)
 }
 
 // Policy decides what happens when the destination exists.
@@ -233,7 +333,11 @@ func (f *FS) Publish(staged, final string, policy Policy, alt func(n int) string
 			return res, err
 		}
 	}
-	if fi, err := f.root.Lstat(staged); err != nil {
+	r, stagedIn, _, finalIn, err := f.resolve2(staged, final)
+	if err != nil {
+		return res, err
+	}
+	if fi, err := r.Lstat(stagedIn); err != nil {
 		return res, fmt.Errorf("staged file: %w", err)
 	} else if !fi.Mode().IsRegular() {
 		return res, fmt.Errorf("%w: staged file is not a regular file", ErrBadPath)
@@ -288,23 +392,27 @@ func (f *FS) Publish(staged, final string, policy Policy, alt func(n int) string
 		if err := CheckRel(trash); err != nil {
 			return res, err
 		}
+		rtr, trashRel := f.resolve(trash)
+		if rtr != r {
+			return res, fmt.Errorf("%w: target and trash are in different roots", ErrCrossDevice)
+		}
 		if _, err := f.EnsureDir(path.Dir(trash), false); err != nil {
 			return res, fmt.Errorf("trash: %w", err)
 		}
-		if fi, err := f.root.Lstat(final); err != nil {
+		if fi, err := r.Lstat(finalIn); err != nil {
 			return res, err
 		} else if !fi.Mode().IsRegular() {
 			return res, fmt.Errorf("%w: refusing to replace a non-regular file", ErrConflict)
 		}
 		// Preferred: keep the old file reachable via a hard link in the trash,
 		// then atomically swap the new file in. The destination never vanishes.
-		if err := f.root.Link(final, trash); err == nil {
-			if err := f.root.Rename(staged, final); err != nil {
-				_ = f.root.Remove(trash) // old file is still at final
+		if err := r.Link(finalIn, trashRel); err == nil {
+			if err := r.Rename(stagedIn, finalIn); err != nil {
+				_ = r.Remove(trashRel) // old file is still at final
 				return res, err
 			}
 		} else if linkUnsupported(err) {
-			if err := f.root.Rename(final, trash); err != nil {
+			if err := r.Rename(finalIn, trashRel); err != nil {
 				return res, err
 			}
 			if err := f.linkNoReplace(staged, final); err != nil {
@@ -328,7 +436,11 @@ func (f *FS) MoveToTrash(rel, trash string) error {
 			return err
 		}
 	}
-	fi, err := f.root.Lstat(rel)
+	r, relIn, _, _, err := f.resolve2(rel, trash)
+	if err != nil {
+		return err
+	}
+	fi, err := r.Lstat(relIn)
 	if err != nil {
 		return err
 	}
@@ -351,7 +463,11 @@ func (f *FS) Restore(trash, original string) error {
 			return err
 		}
 	}
-	fi, err := f.root.Lstat(trash)
+	r, trashRel, _, _, err := f.resolve2(trash, original)
+	if err != nil {
+		return err
+	}
+	fi, err := r.Lstat(trashRel)
 	if err != nil {
 		return err
 	}
@@ -367,12 +483,16 @@ func (f *FS) Restore(trash, original string) error {
 // PruneEmptyDirs removes empty directories from dir upwards, never removing
 // stop itself or anything outside it. Non-empty directories end the walk.
 func (f *FS) PruneEmptyDirs(dir, stop string) {
-	for dir != stop && strings.HasPrefix(dir, stop+"/") && CheckRel(dir) == nil {
-		fi, err := f.root.Lstat(dir)
+	for dir != stop && (stop == "" || strings.HasPrefix(dir, stop+"/")) && CheckRel(dir) == nil {
+		r, rel := f.resolve(dir)
+		if rel == "" { // never remove a root itself
+			return
+		}
+		fi, err := r.Lstat(rel)
 		if err != nil || !fi.IsDir() {
 			return
 		}
-		if err := f.root.Remove(dir); err != nil { // fails unless empty
+		if err := r.Remove(rel); err != nil { // fails unless empty
 			return
 		}
 		dir = path.Dir(dir)
@@ -384,7 +504,8 @@ func (f *FS) RemoveAll(rel string) error {
 	if err := CheckRel(rel); err != nil {
 		return err
 	}
-	return f.root.RemoveAll(rel)
+	r, rel := f.resolve(rel)
+	return r.RemoveAll(rel)
 }
 
 // WalkFiles lists regular files below dir up to maxDepth levels, skipping
@@ -420,11 +541,15 @@ func (f *FS) WalkFiles(dir string, maxDepth int) ([]string, error) {
 // ErrConflict if new exists. A hard link fails atomically with EEXIST, so
 // there is no window in which an existing file can be overwritten.
 func (f *FS) linkNoReplace(old, new string) error {
+	r, old, _, new, err := f.resolve2(old, new)
+	if err != nil {
+		return err
+	}
 	if !f.noLinks.Load() {
-		err := f.root.Link(old, new)
+		err := r.Link(old, new)
 		switch {
 		case err == nil:
-			if err := f.root.Remove(old); err != nil {
+			if err := r.Remove(old); err != nil {
 				f.log.Warn("could not remove staged file after publish", "path", old, "err", err)
 			}
 			return nil
@@ -439,12 +564,12 @@ func (f *FS) linkNoReplace(old, new string) error {
 			return err
 		}
 	}
-	if _, err := f.root.Lstat(new); err == nil {
+	if _, err := r.Lstat(new); err == nil {
 		return ErrConflict
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	err := f.root.Rename(old, new)
+	err = r.Rename(old, new)
 	if errors.Is(err, syscall.EXDEV) {
 		return ErrCrossDevice
 	}
@@ -459,7 +584,8 @@ func linkUnsupported(err error) bool {
 
 // syncDir fsyncs a directory so a published name survives a crash. Best effort.
 func (f *FS) syncDir(rel string) {
-	d, err := f.root.Open(rel)
+	r, rel := f.resolve(rel)
+	d, err := r.Open(dotIfEmpty(rel))
 	if err != nil {
 		return
 	}

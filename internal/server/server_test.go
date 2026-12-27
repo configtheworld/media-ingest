@@ -61,12 +61,21 @@ func newEnv(t *testing.T, mode string, mutate ...func(*config.Config)) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	mfs, err := mediafs.Open(media, mediafs.Perms{UID: -1, GID: -1, FileMode: cfg.FileMode, DirMode: cfg.DirMode}, log)
+	var uploadRoots []mediafs.Root
+	for _, r := range cfg.UploadRoots {
+		uploadRoots = append(uploadRoots, mediafs.Root{Name: r.Name, Path: r.Path})
+	}
+	mfs, err := mediafs.Open(media, uploadRoots, mediafs.Perms{UID: -1, GID: -1, FileMode: cfg.FileMode, DirMode: cfg.DirMode}, log)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { mfs.Close() })
 	os.Mkdir(filepath.Join(media, ".incoming"), 0o755)
+	for _, r := range cfg.UploadRoots {
+		if err := os.MkdirAll(filepath.Join(r.Path, cfg.StagingDir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	fp := fake.New()
 	providers := map[string]provider.Provider{"tmdb": fp}
 	keys, _ := LoadKeyStore("envkey", data, log)

@@ -22,7 +22,8 @@ paths, upload. The app does all the naming — you never rename files on your de
   duplicates or overwrites without asking (skip, replace to trash, keep both).
 - **Safe publishing**: resumable uploads (tus) into a staging folder, then one atomic move per file —
   the media server never sees partial or misnamed files. Files get your owner and permissions.
-- **History with undo**, an optional **Jellyfin** library hook, **quick upload** for files without metadata.
+- **History with undo**, an optional **Jellyfin** library hook, **quick upload** for files without metadata
+  (optionally into extra `UPLOAD_ROOTS` directories outside `MEDIA_ROOT`).
 - **Episode name rules** in English, Turkish, German and Spanish, extendable with YAML.
 - **Naming presets** for Jellyfin, Plex and Emby, or your own templates.
 - Works behind **Authelia** (or any auth proxy) or with a built-in login; installable as a **PWA**;

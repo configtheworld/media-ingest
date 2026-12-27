@@ -295,3 +295,80 @@ func TestTrashRetention(t *testing.T) {
 		}
 	}
 }
+
+func TestQuickUploadToUploadRoot(t *testing.T) {
+	extra := t.TempDir()
+	e := newEnv(t, config.AuthProxy, func(c *config.Config) {
+		c.UploadRoots = []config.UploadRoot{{Name: "archive", Path: extra}}
+	})
+
+	// The upload root appears as a folder next to MEDIA_ROOT's own folders.
+	var root ingest.BrowseView
+	e.json("GET", "/api/browse", nil, &root)
+	if strings.Join(root.Dirs, ",") != "archive" {
+		t.Fatalf("upload root not browsable: %+v", root)
+	}
+	if code := e.json("GET", "/api/browse?path=archive", nil, nil); code != 200 {
+		t.Fatalf("browse into upload root: %d", code)
+	}
+
+	req := map[string]any{"folder": "archive", "newFolder": "Collection One", "keepStructure": true, "items": []map[string]any{
+		{"key": "a", "name": "scene 1.mkv", "path": "Show/scene 1.mkv", "size": 4},
+	}}
+	var plan ingest.Plan
+	if code := e.json("POST", "/api/plan/quick", req, &plan); code != 200 {
+		t.Fatalf("plan %d", code)
+	}
+	if got := paths(plan)["a"]; got != "archive/Collection One/Show/scene 1.mkv" {
+		t.Fatalf("target %q", got)
+	}
+	var batch ingest.BatchView
+	if code := e.json("POST", "/api/batches/quick", req, &batch); code != 201 {
+		t.Fatalf("batch %d", code)
+	}
+	for _, it := range batch.Items {
+		e.upload(batch.ID, it.ID, []byte("data"))
+	}
+
+	// The file landed inside the upload root, not under MEDIA_ROOT.
+	want := filepath.Join(extra, "Collection One", "Show", "scene 1.mkv")
+	if b, err := os.ReadFile(want); err != nil || string(b) != "data" {
+		t.Fatalf("published file: %q %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(e.media, "archive")); !os.IsNotExist(err) {
+		t.Fatal("upload root must not materialize inside MEDIA_ROOT")
+	}
+	if entries, _ := os.ReadDir(filepath.Join(extra, ".incoming")); len(entries) != 0 {
+		t.Fatal("staging inside the upload root must be empty after publish")
+	}
+
+	// Browsing inside the upload root shows the published folder.
+	var inside ingest.BrowseView
+	e.json("GET", "/api/browse?path=archive", nil, &inside)
+	if len(inside.Dirs) != 1 || inside.Dirs[0] != "Collection One" {
+		t.Fatalf("browsed upload root: %+v", inside)
+	}
+
+	// Undo moves the file into the upload root's own trash.
+	if code := e.json("POST", "/api/batches/"+batch.ID+"/undo", nil, nil); code != 200 {
+		t.Fatalf("undo %d", code)
+	}
+	if _, err := os.Stat(want); !os.IsNotExist(err) {
+		t.Fatal("undone file must be gone from the library")
+	}
+	if _, err := os.Stat(filepath.Join(extra, ".trash")); err != nil {
+		t.Fatal("undo must use the upload root's trash")
+	}
+
+	for name, folder := range map[string]string{
+		"unknown root":  "nope",
+		"dot segment":   "archive/.incoming",
+		"traversal":     "archive/..",
+		"primary stage": ".incoming",
+	} {
+		r := map[string]any{"folder": folder, "items": []map[string]any{{"key": "a", "name": "a.mkv", "size": 1}}}
+		if code := e.json("POST", "/api/plan/quick", r, nil); code != 400 {
+			t.Errorf("%s: %d", name, code)
+		}
+	}
+}

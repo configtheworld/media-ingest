@@ -22,6 +22,16 @@ const (
 	AuthNone  = "none"
 )
 
+// UploadRoot is an additional directory reachable from the Quick upload
+// folder browser. Path is absolute (inside the container); Name is the
+// top-level folder name it appears under. Staging and trash for targets in
+// an upload root live inside the root itself, so publishing stays an
+// atomic rename on one file system.
+type UploadRoot struct {
+	Name string
+	Path string
+}
+
 type Config struct {
 	ListenAddr string
 	DataDir    string
@@ -31,6 +41,8 @@ type Config struct {
 	MoviesDir  string // relative to MediaRoot
 	StagingDir string // relative to MediaRoot
 	TrashDir   string // relative to MediaRoot
+
+	UploadRoots []UploadRoot // extra roots reachable in Quick mode
 
 	PUID, PGID int // -1 = do not chown
 	Umask      int
@@ -145,6 +157,11 @@ func load(getenv func(string) string) (*Config, error) {
 	}
 	if !strings.HasPrefix(c.MediaRoot, "/") {
 		errs = append(errs, errors.New("MEDIA_ROOT must be an absolute path"))
+	}
+
+	c.UploadRoots, err = parseUploadRoots(getenv("UPLOAD_ROOTS"), c.MediaRoot)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("UPLOAD_ROOTS: %w", err))
 	}
 
 	if c.TrustedProxies, err = parsePrefixes(getenv("TRUSTED_PROXIES")); err != nil {
@@ -277,6 +294,46 @@ func relDir(s string) (string, error) {
 		return s, errors.New("must be a relative path inside MEDIA_ROOT")
 	}
 	return clean, nil
+}
+
+// parseUploadRoots reads UPLOAD_ROOTS: comma-separated absolute paths, one
+// per extra Quick-upload root, named after their last path component.
+func parseUploadRoots(s, mediaRoot string) ([]UploadRoot, error) {
+	var out []UploadRoot
+	seenName := map[string]bool{}
+	seenPath := map[string]bool{}
+	for _, raw := range strings.Split(s, ",") {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if !strings.HasPrefix(raw, "/") {
+			return nil, fmt.Errorf("%q must be an absolute path", raw)
+		}
+		p := path.Clean(raw)
+		name := path.Base(p)
+		if strings.HasPrefix(name, ".") || name == "/" {
+			return nil, fmt.Errorf("%q: invalid root name %q", raw, name)
+		}
+		if p == mediaRoot || strings.HasPrefix(p, mediaRoot+"/") || strings.HasPrefix(mediaRoot, p+"/") {
+			return nil, fmt.Errorf("%q must not overlap MEDIA_ROOT (%s)", raw, mediaRoot)
+		}
+		if seenName[name] {
+			return nil, fmt.Errorf("duplicate root name %q", name)
+		}
+		if seenPath[p] {
+			return nil, fmt.Errorf("duplicate root path %q", p)
+		}
+		for _, other := range out {
+			if strings.HasPrefix(p, other.Path+"/") || strings.HasPrefix(other.Path, p+"/") {
+				return nil, fmt.Errorf("%q must not overlap %q", raw, other.Path)
+			}
+		}
+		seenName[name] = true
+		seenPath[p] = true
+		out = append(out, UploadRoot{Name: name, Path: p})
+	}
+	return out, nil
 }
 
 func within(child, parent string) bool { return strings.HasPrefix(child, parent+"/") }

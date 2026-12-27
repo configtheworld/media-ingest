@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"log/slog"
 	"net"
 	"net/http"
@@ -205,13 +206,23 @@ func run() error {
 		log.Warn("no TMDB API key configured; an admin must complete the setup page")
 	}
 
-	mfs, err := mediafs.Open(cfg.MediaRoot, mediafs.Perms{UID: cfg.PUID, GID: cfg.PGID, FileMode: cfg.FileMode, DirMode: cfg.DirMode}, log)
+	var uploadRoots []mediafs.Root
+	for _, r := range cfg.UploadRoots {
+		uploadRoots = append(uploadRoots, mediafs.Root{Name: r.Name, Path: r.Path})
+		log.Info("extra upload root enabled", "name", r.Name, "path", r.Path)
+	}
+	mfs, err := mediafs.Open(cfg.MediaRoot, uploadRoots, mediafs.Perms{UID: cfg.PUID, GID: cfg.PGID, FileMode: cfg.FileMode, DirMode: cfg.DirMode}, log)
 	if err != nil {
 		return err
 	}
 	defer mfs.Close()
 	if _, err := mfs.EnsureDir(cfg.StagingDir, false); err != nil {
 		return fmt.Errorf("staging directory: %w", err)
+	}
+	for _, root := range cfg.UploadRoots {
+		if _, err := mfs.EnsureDir(path.Join(root.Name, cfg.StagingDir), false); err != nil {
+			return fmt.Errorf("staging directory of upload root %s: %w", root.Name, err)
+		}
 	}
 	for _, lib := range []string{cfg.MoviesDir, cfg.TVDir} {
 		if ok, err := mfs.SameDevice(cfg.StagingDir, lib); err == nil && !ok {

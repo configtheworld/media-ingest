@@ -5,6 +5,10 @@ All notable changes to this project are documented here. The project follows
 
 ## [Unreleased]
 
+### Added
+- `UPLOAD_ROOTS`: extra directories reachable from the Quick upload
+  folder browser, each with its own staging and trash so publishing stays an atomic rename.
+
 ### Changed
 - Tests, fixtures, documentation and screenshots use fictional titles and ids instead of real movies
   and shows.

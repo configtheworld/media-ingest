@@ -15,7 +15,7 @@ import (
 func newFS(t *testing.T) (*FS, string) {
 	t.Helper()
 	dir := t.TempDir()
-	f, err := Open(dir, Perms{UID: -1, GID: -1, FileMode: 0o644, DirMode: 0o755}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	f, err := Open(dir, nil, Perms{UID: -1, GID: -1, FileMode: 0o644, DirMode: 0o755}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func TestPublishChownAsRoot(t *testing.T) {
 	}
 	dir := t.TempDir()
 	os.Mkdir(filepath.Join(dir, ".incoming"), 0o755)
-	f, err := Open(dir, Perms{UID: 1234, GID: 5678, FileMode: 0o640, DirMode: 0o750}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	f, err := Open(dir, nil, Perms{UID: 1234, GID: 5678, FileMode: 0o640, DirMode: 0o750}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestPublishChownWarningUnprivileged(t *testing.T) {
 	}
 	dir := t.TempDir()
 	os.Mkdir(filepath.Join(dir, ".incoming"), 0o755)
-	f, _ := Open(dir, Perms{UID: os.Getuid() + 1, GID: -1, FileMode: 0o644, DirMode: 0o755}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	f, _ := Open(dir, nil, Perms{UID: os.Getuid() + 1, GID: -1, FileMode: 0o644, DirMode: 0o755}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	defer f.Close()
 	staged := stage(t, dir, "1.part", "x")
 	res, err := f.Publish(staged, "movies/A/A.mkv", PolicyNone, nil, "")
@@ -257,5 +257,116 @@ func TestPublishChownWarningUnprivileged(t *testing.T) {
 	}
 	if fi, _ := os.Stat(filepath.Join(dir, "movies/A/A.mkv")); fi.Mode().Perm() != 0o644 {
 		t.Fatalf("mode %v", fi.Mode().Perm())
+	}
+}
+
+func newFSWithRoot(t *testing.T) (*FS, string, string) {
+	t.Helper()
+	dir, extra := t.TempDir(), t.TempDir()
+	f, err := Open(dir, []Root{{Name: "archive", Path: extra}},
+		Perms{UID: -1, GID: -1, FileMode: 0o644, DirMode: 0o755}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.Close() })
+	for _, d := range []string{".incoming", "movies"} {
+		os.Mkdir(filepath.Join(dir, d), 0o755)
+	}
+	os.Mkdir(filepath.Join(extra, ".incoming"), 0o755)
+	return f, dir, extra
+}
+
+func TestUploadRootRouting(t *testing.T) {
+	f, dir, extra := newFSWithRoot(t)
+
+	if names := f.RootNames(); len(names) != 1 || names[0] != "archive" {
+		t.Fatalf("root names: %v", names)
+	}
+	if _, err := f.EnsureDir("archive/Show/Season 1", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(extra, "Show/Season 1")); err != nil {
+		t.Fatal("EnsureDir must create inside the upload root")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "archive")); err == nil {
+		t.Fatal("upload root name must not appear in MEDIA_ROOT")
+	}
+	if ok, _ := f.Exists("archive/Show/Season 1"); !ok {
+		t.Fatal("Exists must see the upload root")
+	}
+	if entries, err := f.ReadDir("archive"); err != nil {
+		t.Fatal(err)
+	} else {
+		found := false
+		for _, e := range entries {
+			if e.Name() == "Show" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("ReadDir in upload root: %v", entries)
+		}
+	}
+	if _, err := f.Lstat("archive"); err != nil {
+		t.Fatalf("Lstat of the root itself: %v", err)
+	}
+
+	// Publish staged inside the root: atomic, confined to the root.
+	staged := ".incoming/a.part"
+	os.WriteFile(filepath.Join(extra, staged), []byte("data"), 0o600)
+	if _, err := f.Publish("archive/"+staged, "archive/Show/Season 1/a.mkv", PolicyNone, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(extra, "Show/Season 1/a.mkv")); err != nil || string(b) != "data" {
+		t.Fatalf("published file missing in upload root: %q %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "archive/Show/Season 1/a.mkv")); err == nil {
+		t.Fatal("file must not land in MEDIA_ROOT")
+	}
+
+	// Cross-root publish must fail and change nothing.
+	os.WriteFile(filepath.Join(dir, ".incoming/b.part"), []byte("b"), 0o600)
+	if _, err := f.Publish(".incoming/b.part", "archive/Show/b.mkv", PolicyNone, nil, ""); err == nil {
+		t.Fatal("cross-root publish must fail")
+	}
+	if _, err := os.Stat(filepath.Join(extra, "Show/b.mkv")); !os.IsNotExist(err) {
+		t.Fatal("cross-root publish must not create the target")
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".incoming/b.part")); err != nil {
+		t.Fatal("staged file must survive a failed publish")
+	}
+
+	// Trash stays inside the root.
+	if err := f.MoveToTrash("archive/Show/Season 1/a.mkv", "archive/.trash/stamp/Show/Season 1/a.mkv"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(extra, ".trash/stamp/Show/Season 1/a.mkv")); err != nil {
+		t.Fatal("trashed file must be inside the upload root")
+	}
+	// Restore comes back from the root's trash.
+	if err := f.Restore("archive/.trash/stamp/Show/Season 1/a.mkv", "archive/Show/Season 1/a.mkv"); err != nil {
+		t.Fatal(err)
+	}
+	// Pruning walks up to the root without removing it.
+	if err := os.Remove(filepath.Join(extra, "Show/Season 1/a.mkv")); err != nil {
+		t.Fatal(err)
+	}
+	f.PruneEmptyDirs("archive/Show/Season 1", "archive")
+	if _, err := os.Stat(filepath.Join(extra, "Show")); !os.IsNotExist(err) {
+		t.Fatal("pruned dirs must be removed from the upload root")
+	}
+	if fi, err := os.Stat(extra); err != nil || !fi.IsDir() {
+		t.Fatal("the upload root itself must survive pruning")
+	}
+}
+
+func TestUploadRootNameCollision(t *testing.T) {
+	dir, extra := t.TempDir(), t.TempDir()
+	os.Mkdir(filepath.Join(dir, "archive"), 0o755)
+	if _, err := Open(dir, []Root{{Name: "archive", Path: extra}}, Perms{UID: -1, GID: -1}, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil {
+		t.Fatal("a root name colliding with a MEDIA_ROOT entry must be rejected")
+	}
+	if _, err := Open(dir, []Root{{Name: "archive", Path: filepath.Join(dir, "missing")}}, Perms{UID: -1, GID: -1}, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil {
+		t.Fatal("a missing upload root path must be rejected")
 	}
 }
