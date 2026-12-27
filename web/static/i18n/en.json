@@ -38,7 +38,6 @@
   "search.count": "{n} results",
   "files.title": "Add files",
   "files.change": "Change",
-  "files.dropLabel": "Add files: drop them here or press Enter to choose",
   "files.dropHere": "Drop files or folders here, or click to choose",
   "files.tapToAdd": "Tap to choose files",
   "files.nothingUploaded": "Nothing is uploaded yet. Only names and sizes are read.",

@@ -241,7 +241,7 @@ function renderFiles() {
   const canFolder = 'webkitdirectory' in HTMLInputElement.prototype && !touch;
 
   const drop = h('div', {
-    class: 'dropzone', role: 'button', tabindex: 0, 'aria-label': t('files.dropLabel'),
+    class: 'dropzone', role: 'button', tabindex: 0,
     onclick: () => picker.click(),
     onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); picker.click(); } },
     ondragover: (e) => { e.preventDefault(); drop.classList.add('over'); },

@@ -38,7 +38,6 @@
   "search.count": "Ergebnisse: {n}",
   "files.title": "Dateien hinzufügen",
   "files.change": "Ändern",
-  "files.dropLabel": "Dateien hinzufügen: hier ablegen oder Eingabetaste zum Auswählen drücken",
   "files.dropHere": "Dateien oder Ordner hier ablegen oder zum Auswählen klicken",
   "files.tapToAdd": "Tippen, um Dateien auszuwählen",
   "files.nothingUploaded": "Noch wird nichts hochgeladen. Es werden nur Namen und Größen gelesen.",
