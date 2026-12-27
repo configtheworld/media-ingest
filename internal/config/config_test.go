@@ -102,12 +102,12 @@ func TestUploadRoots(t *testing.T) {
 		t.Error("unset UPLOAD_ROOTS must be allowed")
 	}
 	for name, env := range map[string]string{
-		"relative":       "archive",
-		"dot name":       "/.hidden",
-		"root overlap":   "/media/more",
-		"same as media":  "/media",
-		"inside root":    "/a,/a/b",
-		"same twice":     "/a,/a",
+		"relative":      "archive",
+		"dot name":      "/.hidden",
+		"root overlap":  "/media/more",
+		"same as media": "/media",
+		"inside root":   "/a,/a/b",
+		"same twice":    "/a,/a",
 	} {
 		if _, err := load(envFrom(base(map[string]string{"UPLOAD_ROOTS": env}))); err == nil {
 			t.Errorf("%s: expected error", name)

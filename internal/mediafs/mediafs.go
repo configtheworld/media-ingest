@@ -44,13 +44,13 @@ type Perms struct {
 // for a root named "archive"). Staging and trash for such paths must also live
 // in the same root, so every operation stays confined to one os.Root.
 type FS struct {
-	root     *os.Root
-	rootPath string
-	extras   map[string]*extraRoot
+	root       *os.Root
+	rootPath   string
+	extras     map[string]*extraRoot
 	extraNames []string
-	perms    Perms
-	log      *slog.Logger
-	noLinks  atomic.Bool // set once hard links turned out unsupported
+	perms      Perms
+	log        *slog.Logger
+	noLinks    atomic.Bool // set once hard links turned out unsupported
 }
 
 type extraRoot struct {
