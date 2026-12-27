@@ -122,9 +122,9 @@ func (s *Service) notify(batchID string, updates []jellyfin.Update) {
 func (s *Service) WaitHooks() { s.hooks.Wait() }
 
 // originalOf maps a trash path back to the library path it came from:
-// <TRASH_DIR>/<stamp>/<original path>.
+// [root/]<TRASH_DIR>/<stamp>/<original path>.
 func (s *Service) originalOf(trash string) string {
-	rel, ok := strings.CutPrefix(trash, s.cfg.TrashDir+"/")
+	rel, ok := strings.CutPrefix(trash, path.Join(s.rootOf(trash), s.cfg.TrashDir)+"/")
 	if !ok {
 		return ""
 	}
@@ -218,7 +218,7 @@ func (s *Service) Undo(ctx context.Context, user, batchID string) (*BatchView, e
 			return nil, err
 		}
 	}
-	undoDir := path.Join(s.cfg.TrashDir, time.Now().UTC().Format("20060102-150405")+"-"+b.ID[:8]+"-undo")
+	undoDir := path.Join(s.rootOf(b.LibraryDir), s.cfg.TrashDir, time.Now().UTC().Format("20060102-150405")+"-"+b.ID[:8]+"-undo")
 	stop := b.LibraryDir
 	var updates []jellyfin.Update
 	for _, it := range b.Items {
@@ -282,29 +282,32 @@ func (s *Service) Undo(ctx context.Context, user, batchID string) (*BatchView, e
 
 var trashEntryRe = regexp.MustCompile(`^(\d{8}-\d{6})-[0-9a-f]{8}(-undo)?$`)
 
-// purgeTrash deletes trash entries older than TRASH_RETENTION_DAYS. Only
-// entries created by this app (timestamped names) are touched.
+// purgeTrash deletes trash entries older than TRASH_RETENTION_DAYS, in every
+// upload root. Only entries created by this app (timestamped names) are touched.
 func (s *Service) purgeTrash() {
 	if s.cfg.TrashRetention <= 0 {
 		return
 	}
-	entries, err := s.fs.ReadDir(s.cfg.TrashDir)
-	if err != nil {
-		return
-	}
-	for _, e := range entries {
-		m := trashEntryRe.FindStringSubmatch(e.Name())
-		if m == nil || !e.IsDir() {
+	for _, root := range s.roots() {
+		dir := path.Join(root, s.cfg.TrashDir)
+		entries, err := s.fs.ReadDir(dir)
+		if err != nil {
 			continue
 		}
-		ts, err := time.Parse("20060102-150405", m[1])
-		if err != nil || time.Since(ts) < s.cfg.TrashRetention {
-			continue
+		for _, e := range entries {
+			m := trashEntryRe.FindStringSubmatch(e.Name())
+			if m == nil || !e.IsDir() {
+				continue
+			}
+			ts, err := time.Parse("20060102-150405", m[1])
+			if err != nil || time.Since(ts) < s.cfg.TrashRetention {
+				continue
+			}
+			if err := s.fs.RemoveAll(path.Join(dir, e.Name())); err != nil {
+				s.log.Warn("trash purge failed", "entry", e.Name(), "err", err)
+				continue
+			}
+			s.log.Info("purged expired trash", "entry", e.Name())
 		}
-		if err := s.fs.RemoveAll(path.Join(s.cfg.TrashDir, e.Name())); err != nil {
-			s.log.Warn("trash purge failed", "entry", e.Name(), "err", err)
-			continue
-		}
-		s.log.Info("purged expired trash", "entry", e.Name())
 	}
 }

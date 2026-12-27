@@ -38,7 +38,6 @@
   "search.count": "{n} sonuç",
   "files.title": "Dosya ekle",
   "files.change": "Değiştir",
-  "files.dropLabel": "Dosya ekle: buraya bırakın veya seçmek için Enter tuşuna basın",
   "files.dropHere": "Dosyaları veya klasörleri buraya bırakın ya da seçmek için tıklayın",
   "files.tapToAdd": "Dosya seçmek için dokunun",
   "files.nothingUploaded": "Henüz hiçbir şey yüklenmiyor. Yalnızca adlar ve boyutlar okunur.",

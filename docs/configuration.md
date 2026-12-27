@@ -21,10 +21,39 @@ never printed.
 | `TV_DIR` | `tv` | TV library, relative to `MEDIA_ROOT`. |
 | `STAGING_DIR` | `.incoming` | Upload staging area, relative to `MEDIA_ROOT`. Must be on the same file system as the libraries. |
 | `TRASH_DIR` | `.trash` | Where replaced and undone files go, relative to `MEDIA_ROOT`. |
+| `UPLOAD_ROOTS` | *(empty)* | Comma-separated absolute paths of extra upload roots (see below). |
 | `DATA_DIR` | `/data` | Database, API key file, poster cache, `rules/*.yaml` packs. |
 
 The four relative directories must not overlap. Staging and libraries must be on one file system:
 publishing is an atomic hard link / rename and never a copy (it fails with a clear error otherwise).
+
+### Extra upload roots (`UPLOAD_ROOTS`)
+
+`UPLOAD_ROOTS` makes additional directories reachable from the Quick upload
+folder browser, named after their last path component. Use it when a library
+lives outside `MEDIA_ROOT`, for example an archive on its own volume:
+
+```yaml
+    environment:
+      - UPLOAD_ROOTS=/archive
+    volumes:
+      - /mnt/media:/media
+      - /mnt/archive:/archive
+```
+
+Rules and behavior:
+
+- Each path must be absolute, must exist at startup and must not overlap
+  `MEDIA_ROOT` or another root; the last path component becomes the folder
+  name (no leading dot, no duplicates, no collision with an existing
+  `MEDIA_ROOT` entry — startup fails otherwise).
+- Only Quick upload (no metadata) can target them; movie and TV flows stay
+  confined to `MEDIA_ROOT`.
+- Each root gets its own staging (`<root>/<STAGING_DIR>`) and trash
+  (`<root>/<TRASH_DIR>`), so publishing is still an atomic rename on the
+  root's own file system. Trash retention applies to every root.
+- Browsing, conflicts, undo and the janitor treat roots exactly like
+  `MEDIA_ROOT`; paths in the history simply start with the root's name.
 
 ## Ownership and permissions
 

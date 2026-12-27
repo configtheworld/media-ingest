@@ -144,10 +144,10 @@ func (s *Service) TusCreate(w http.ResponseWriter, r *http.Request, user string)
 		return
 	}
 	if it.UploadID != "" { // a previous upload for this item is abandoned
-		s.dropStaged(ctx, it.UploadID)
+		s.dropStaged(ctx, it.Target, it.UploadID)
 	}
 	id := store.NewID()
-	f, err := s.fs.CreateExclusive(s.stagingPath(id), 0o600)
+	f, err := s.fs.CreateExclusive(s.stagingPath(it.Target, id), 0o600)
 	if err != nil {
 		s.log.Error("create staging file", "err", err)
 		tusError(w, http.StatusInternalServerError, "cannot create staging file")
@@ -155,7 +155,7 @@ func (s *Service) TusCreate(w http.ResponseWriter, r *http.Request, user string)
 	}
 	f.Close()
 	if err := s.store.CreateUpload(ctx, &store.Upload{ID: id, ItemID: it.ID, BatchID: b.ID, User: user, Length: length}); err != nil {
-		_ = s.fs.Remove(s.stagingPath(id))
+		_ = s.fs.Remove(s.stagingPath(it.Target, id))
 		tusError(w, http.StatusInternalServerError, "database error")
 		return
 	}
@@ -184,11 +184,11 @@ func (s *Service) ownedUpload(ctx context.Context, user, id string) (*store.Uplo
 	return u, nil
 }
 
-func (s *Service) uploadOffset(u *store.Upload) (int64, error) {
+func (s *Service) uploadOffset(ctx context.Context, u *store.Upload) (int64, error) {
 	if !u.CompletedAt.IsZero() {
 		return u.Length, nil
 	}
-	fi, err := s.fs.Lstat(s.stagingPath(u.ID))
+	fi, err := s.fs.Lstat(s.stagingPath(s.targetOf(ctx, u), u.ID))
 	if err != nil {
 		return 0, err
 	}
@@ -205,7 +205,7 @@ func (s *Service) TusHead(w http.ResponseWriter, r *http.Request, user, id strin
 		tusError(w, http.StatusNotFound, "")
 		return
 	}
-	off, err := s.uploadOffset(u)
+	off, err := s.uploadOffset(r.Context(), u)
 	if err != nil {
 		tusError(w, http.StatusGone, "")
 		return
@@ -244,7 +244,7 @@ func (s *Service) TusPatch(w http.ResponseWriter, r *http.Request, user, id stri
 		tusError(w, http.StatusConflict, "upload already complete")
 		return
 	}
-	off, err := s.uploadOffset(u)
+	off, err := s.uploadOffset(ctx, u)
 	if err != nil {
 		tusError(w, http.StatusGone, "staging file missing")
 		return
@@ -261,7 +261,7 @@ func (s *Service) TusPatch(w http.ResponseWriter, r *http.Request, user, id stri
 		return
 	}
 
-	f, err := s.fs.OpenWrite(s.stagingPath(id))
+	f, err := s.fs.OpenWrite(s.stagingPath(s.targetOf(ctx, u), id))
 	if err != nil {
 		tusError(w, http.StatusGone, "staging file missing")
 		return
@@ -382,7 +382,7 @@ func (s *Service) TusDelete(w http.ResponseWriter, r *http.Request, user, id str
 		_ = s.store.UpdateItem(ctx, it)
 		s.updateBatchStatus(ctx, it.BatchID)
 	}
-	if err := s.fs.Remove(s.stagingPath(id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := s.fs.Remove(s.stagingPath(s.targetOf(ctx, u), id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		s.log.Warn("remove staging file", "upload", id, "err", err)
 	}
 	_ = s.store.DeleteUpload(ctx, id)

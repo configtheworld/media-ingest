@@ -38,7 +38,6 @@
   "search.count": "Resultados: {n}",
   "files.title": "Añadir archivos",
   "files.change": "Cambiar",
-  "files.dropLabel": "Añadir archivos: suéltalos aquí o pulsa Intro para elegir",
   "files.dropHere": "Suelta archivos o carpetas aquí, o haz clic para elegir",
   "files.tapToAdd": "Toca para elegir archivos",
   "files.nothingUploaded": "Todavía no se sube nada. Solo se leen los nombres y tamaños.",

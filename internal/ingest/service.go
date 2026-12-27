@@ -56,6 +56,31 @@ type ValidationError struct {
 	Params map[string]any `json:"params,omitempty"`
 }
 
+// rootOf returns the extra upload-root name that target lives in, or "" for
+// MEDIA_ROOT.
+func (s *Service) rootOf(target string) string {
+	if len(s.cfg.UploadRoots) == 0 {
+		return ""
+	}
+	name, _, _ := strings.Cut(target, "/")
+	for _, r := range s.cfg.UploadRoots {
+		if r.Name == name {
+			return name
+		}
+	}
+	return ""
+}
+
+// roots lists the prefixes of every upload root: "" (MEDIA_ROOT) plus the
+// configured extras. Staging and trash exist once per prefix.
+func (s *Service) roots() []string {
+	out := []string{""}
+	for _, r := range s.cfg.UploadRoots {
+		out = append(out, r.Name)
+	}
+	return out
+}
+
 func (e *ValidationError) Error() string {
 	if e.Detail != "" {
 		return e.Code + ": " + e.Detail

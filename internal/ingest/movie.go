@@ -377,7 +377,7 @@ func (s *Service) planMovieItems(plan *Plan, items []MovieItem, nm *Naming, dir,
 // finishPlan checks every destination, detects duplicates and computes the summary.
 func (s *Service) finishPlan(plan *Plan) error {
 	targets := map[string]string{}
-	plan.Summary.FreeBytes = s.fs.FreeBytes(s.cfg.StagingDir)
+	plan.Summary.FreeBytes = s.fs.FreeBytes(path.Join(s.rootOf(plan.LibraryDir), s.cfg.StagingDir))
 	for i := range plan.Items {
 		pi := &plan.Items[i]
 		if err := mediafs.CheckRel(pi.Path); err != nil {

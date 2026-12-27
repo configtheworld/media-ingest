@@ -94,6 +94,9 @@ func (s *Service) Browse(rel string) (*BrowseView, error) {
 		}
 		v.Dirs = append(v.Dirs, e.Name())
 	}
+	if rel == "" {
+		v.Dirs = append(v.Dirs, s.fs.RootNames()...) // extra upload roots appear as folders
+	}
 	sort.Slice(v.Dirs, func(i, j int) bool { return strings.ToLower(v.Dirs[i]) < strings.ToLower(v.Dirs[j]) })
 	return v, nil
 }
