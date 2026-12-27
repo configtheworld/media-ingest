@@ -476,6 +476,21 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request, _ auth.Identity)
 	writeJSON(w, http.StatusOK, v)
 }
 
+// quickTargets tells the client whether Quick upload runs in lockdown mode
+// and, if so, the display names to choose from. Paths are never sent.
+func (s *Server) quickTargets(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
+	qt, locked, err := s.ingest.LoadQuickTargets()
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	if !locked {
+		writeJSON(w, http.StatusOK, map[string]any{"locked": false})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"locked": true, "targets": qt.Names()})
+}
+
 func (s *Server) planQuick(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
 	var req ingest.QuickRequest
 	if !decodeJSON(w, r, &req) {
@@ -486,7 +501,7 @@ func (s *Server) planQuick(w http.ResponseWriter, r *http.Request, _ auth.Identi
 		s.writeErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, plan)
+	writeJSON(w, http.StatusOK, s.ingest.QuickPlanView(plan))
 }
 
 func (s *Server) createQuickBatch(w http.ResponseWriter, r *http.Request, id auth.Identity) {

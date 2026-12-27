@@ -285,5 +285,7 @@
   "settings.jellyfinOn": "Jellyfin recibe un aviso tras cada lote (JELLYFIN_URL está definido).",
   "settings.jellyfinOff": "El aviso a Jellyfin está desactivado (define JELLYFIN_URL y JELLYFIN_API_KEY para activarlo).",
   "settings.trashDays": "La papelera se vacía tras {n} días (TRASH_RETENTION_DAYS).",
-  "settings.trashForever": "La papelera se conserva siempre (TRASH_RETENTION_DAYS=0)."
+  "settings.trashForever": "La papelera se conserva siempre (TRASH_RETENTION_DAYS=0).",
+  "quick.target": "Destino",
+  "quick.chooseTarget": "Elegir destino…"
 }

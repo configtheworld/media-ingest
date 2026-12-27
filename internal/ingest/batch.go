@@ -82,6 +82,11 @@ func (s *Service) createBatch(ctx context.Context, user, language string, plan *
 	if _, err := s.fs.EnsureDir(path.Join(s.rootOf(plan.LibraryDir), s.cfg.StagingDir), false); err != nil {
 		return nil, err
 	}
+	if plan.Kind == "quick" { // in lockdown mode the stored title shows the target name, not the path
+		if qt, locked, err := s.LoadQuickTargets(); err == nil && locked {
+			b.Title = qt.Display(b.Title)
+		}
+	}
 	s.refreshBatchStatus(b)
 	if err := s.store.CreateBatch(ctx, b); err != nil {
 		return nil, err
@@ -123,10 +128,22 @@ type ItemView struct {
 
 func (s *Service) view(b *store.Batch) *BatchView {
 	v := &BatchView{ID: b.ID, Kind: b.Kind, Title: b.Title, Year: b.Year, Folder: b.Folder, Status: b.Status, Hook: b.Hook, Items: []ItemView{}}
+	var qt *QuickTargets
+	if b.Kind == "quick" { // hide configured target paths from the client
+		if t, locked, err := s.LoadQuickTargets(); err == nil && locked {
+			qt = t
+		}
+	}
 	for _, it := range b.Items {
 		iv := ItemView{ID: it.ID, Episode: episodeLabel(it.Season, it.Episode, it.EpisodeEnd), Key: it.Key, Name: it.OriginalName, Role: it.Role, Size: it.Size, Target: it.Target,
 			FinalPath: it.FinalPath, TrashedPath: it.TrashedPath, Status: it.Status, Policy: it.Policy, Error: it.Error, PermWarning: it.PermWarning,
 			UndoPath: it.UndoPath}
+		if qt != nil {
+			iv.Target = qt.Display(iv.Target)
+			iv.FinalPath = qt.Display(iv.FinalPath)
+			iv.TrashedPath = qt.Display(iv.TrashedPath)
+			iv.UndoPath = qt.Display(iv.UndoPath)
+		}
 		switch it.Status {
 		case store.ItemPublished:
 			iv.Offset = it.Size

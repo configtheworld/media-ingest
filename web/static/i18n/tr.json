@@ -285,5 +285,7 @@
   "settings.jellyfinOn": "Her işlemden sonra Jellyfin bilgilendirilir (JELLYFIN_URL ayarlı).",
   "settings.jellyfinOff": "Jellyfin bildirimi kapalı (etkinleştirmek için JELLYFIN_URL ve JELLYFIN_API_KEY ayarlayın).",
   "settings.trashDays": "Çöp kutusu {n} gün sonra boşaltılır (TRASH_RETENTION_DAYS).",
-  "settings.trashForever": "Çöp kutusu hiç boşaltılmaz (TRASH_RETENTION_DAYS=0)."
+  "settings.trashForever": "Çöp kutusu hiç boşaltılmaz (TRASH_RETENTION_DAYS=0).",
+  "quick.target": "Hedef",
+  "quick.chooseTarget": "Hedef seçin…"
 }

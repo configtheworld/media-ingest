@@ -372,3 +372,85 @@ func TestQuickUploadToUploadRoot(t *testing.T) {
 		}
 	}
 }
+
+func TestQuickUploadLockdown(t *testing.T) {
+	e := newEnv(t, config.AuthProxy)
+	os.MkdirAll(filepath.Join(e.media, "private", "existing"), 0o755)
+	if err := os.WriteFile(filepath.Join(e.data, "quick-targets.yaml"),
+		[]byte("targets:\n  - name: Private\n    path: private\n  - name: Home Videos\n    path: movies/home videos\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(filepath.Join(e.media, "movies", "home videos"), 0o755)
+
+	// The client learns names only.
+	var targets struct {
+		Locked  bool     `json:"locked"`
+		Targets []string `json:"targets"`
+	}
+	if code := e.json("GET", "/api/quick-targets", nil, &targets); code != 200 || !targets.Locked ||
+		strings.Join(targets.Targets, ",") != "Home Videos,Private" {
+		t.Fatalf("targets: %d %+v", code, targets)
+	}
+	for _, raw := range []string{"", "private", "movies", ".."} {
+		if code := e.json("GET", "/api/browse?path="+raw, nil, nil); code != 400 {
+			t.Errorf("browse %q: %d", raw, code)
+		}
+	}
+
+	// Only configured target names are accepted; real paths are rejected too.
+	req := map[string]any{"folder": "Private", "newFolder": "Trip", "items": []map[string]any{
+		{"key": "a", "name": "clip.mp4", "size": 3},
+	}}
+	var plan ingest.Plan
+	if code := e.json("POST", "/api/plan/quick", req, &plan); code != 200 {
+		t.Fatalf("plan %d", code)
+	}
+	if plan.Title != "Private/Trip" || paths(plan)["a"] != "Private/Trip/clip.mp4" {
+		t.Fatalf("display leaked or wrong: %+v %v", plan.Title, paths(plan))
+	}
+	for _, bad := range []string{"private", "movies", "tv", "Private/../../etc", "nope"} {
+		r := map[string]any{"folder": bad, "items": []map[string]any{{"key": "a", "name": "a.mkv", "size": 1}}}
+		if code := e.json("POST", "/api/plan/quick", r, nil); code != 400 {
+			t.Errorf("folder %q: %d", bad, code)
+		}
+	}
+
+	// The batch publishes into the real path but never shows it.
+	var batch ingest.BatchView
+	if code := e.json("POST", "/api/batches/quick", req, &batch); code != 201 {
+		t.Fatalf("batch %d", code)
+	}
+	for _, it := range batch.Items {
+		e.upload(batch.ID, it.ID, []byte(strings.Repeat("x", int(it.Size))))
+	}
+	if b, err := os.ReadFile(filepath.Join(e.media, "private", "Trip", "clip.mp4")); err != nil || string(b) != "xxx" {
+		t.Fatalf("published: %q %v", b, err)
+	}
+	var full ingest.BatchView
+	if code := e.json("GET", "/api/batches/"+batch.ID, nil, &full); code != 200 {
+		t.Fatalf("batch view %d", code)
+	}
+	if raw, _ := json.Marshal(full); strings.Contains(string(raw), "private") {
+		t.Fatalf("batch view leaks the real path: %s", raw)
+	}
+
+	// History shows the display name as well.
+	var hist struct {
+		Batches []ingest.HistoryEntry `json:"batches"`
+	}
+	e.json("GET", "/api/history?offset=0", nil, &hist)
+	if len(hist.Batches) == 0 || hist.Batches[0].Title != "Private/Trip" {
+		t.Fatalf("history: %+v", hist.Batches)
+	}
+	if raw, _ := json.Marshal(hist); strings.Contains(string(raw), `"private`) {
+		t.Fatalf("history leaks the real path: %s", raw)
+	}
+
+	// A broken configuration file must fail loudly, never silently open up.
+	if err := os.WriteFile(filepath.Join(e.data, "quick-targets.yaml"), []byte("targets: []\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := e.json("GET", "/api/quick-targets", nil, nil); code != 400 {
+		t.Fatalf("broken targets file: %d", code)
+	}
+}

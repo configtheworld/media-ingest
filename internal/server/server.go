@@ -93,6 +93,7 @@ func (s *Server) Handler() http.Handler {
 	api.Handle("POST /api/plan/tv", s.authed(s.planTV))
 	api.Handle("POST /api/batches/tv", s.authed(s.createTVBatch))
 	api.Handle("GET /api/browse", s.authed(s.browse))
+	api.Handle("GET /api/quick-targets", s.authed(s.quickTargets))
 	api.Handle("POST /api/plan/quick", s.authed(s.planQuick))
 	api.Handle("POST /api/batches/quick", s.authed(s.createQuickBatch))
 	api.Handle("GET /api/history", s.authed(s.history))
